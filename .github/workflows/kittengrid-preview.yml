@@ -1,0 +1,93 @@
+name: Kittengrid Preview
+on:
+  pull_request:
+    types:
+    - opened
+    - synchronize
+    - reopened
+    - ready_for_review
+  workflow_dispatch:
+    inputs:
+      pull_request_number:
+        description: PR number to deploy (trusted PRs only)
+        required: true
+        type: string
+jobs:
+  kittengrid:
+    if: ${{ github.event_name == 'workflow_dispatch' || (!github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: ubuntu-24.04
+    permissions:
+      actions: write
+      contents: read
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+      with:
+        ref: ${{ github.event_name == 'workflow_dispatch' && format('refs/pull/{0}/head', inputs.pull_request_number) || github.event.pull_request.head.sha }}
+        persist-credentials: false
+    - name: Read runtime versions
+      uses: marocchino/tool-versions-action@4219f2e6bfdb4cce482b78f71ad9663e64f4d247
+      id: versions
+    - name: Set up Erlang and Elixir
+      uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124
+      with:
+        elixir-version: ${{ steps.versions.outputs.elixir }}
+        otp-version: ${{ steps.versions.outputs.erlang }}
+    - name: Set up Node.js
+      uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+      with:
+        node-version: ${{ steps.versions.outputs.nodejs }}
+    - name: Install dependencies and build Plausible CE
+      env:
+        MIX_ENV: ce
+        npm_config_audit: 'false'
+        npm_config_fund: 'false'
+      run: |-
+        sudo apt-get update
+        sudo apt-get install -y brotli
+        mix deps.get --only ce
+        npm ci --prefix ./assets
+        npm ci --prefix ./tracker
+        npm run deploy --prefix ./tracker
+        mix compile
+        mix assets.setup
+        mix assets.deploy
+        mix download_country_database
+        test -s priv/geodb/dbip-country.mmdb.gz
+    - name: Generate an ephemeral Phoenix signing key
+      run: |-
+        key=$(openssl rand -hex 64)
+        printf '::add-mask::%s\n' "$key"
+        printf 'SECRET_KEY_BASE=%s\n' "$key" >> "$GITHUB_ENV"
+    - name: Wait for PostgreSQL and ClickHouse
+      env:
+        POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+      run: |-
+        timeout 120 bash -c 'until docker exec "$POSTGRES_CONTAINER" pg_isready -h 127.0.0.1 -U postgres -q; do sleep 1; done'
+        timeout 120 bash -c 'until curl --fail --silent --max-time 2 http://127.0.0.1:8123/ping >/dev/null; do sleep 1; done'
+    - name: Create and migrate preview databases
+      env:
+        MIX_ENV: ce
+        BASE_URL: http://localhost:8000
+        DATABASE_URL: postgresql://postgres@127.0.0.1:5432/plausible_preview
+        CLICKHOUSE_DATABASE_URL: http://127.0.0.1:8123/plausible_events_preview
+      run: mix do ecto.create, ecto.migrate
+    - name: Preview Application
+      uses: kittengrid/actions/preview@main
+      with:
+        api-key: ${{ secrets.KITTENGRID_MAGEC_API_KEY }}
+      env:
+        KITTENGRID_API_URL: https://app.magec.kittengrid.com
+    services:
+      postgres:
+        image: postgres:18
+        ports:
+        - 127.0.0.1:5432:5432
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+      clickhouse:
+        image: clickhouse/clickhouse-server:25.11.5.8-alpine
+        ports:
+        - 127.0.0.1:8123:8123
+        env:
+          CLICKHOUSE_SKIP_USER_SETUP: '1'

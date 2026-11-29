@@ -1,0 +1,20 @@
+services:
+  - name: web
+    cmd: mix
+    args: ["phx.server"]
+    host: "127.0.0.1"
+    port: 8000
+    env:
+      MIX_ENV: "ce"
+      LISTEN_IP: "127.0.0.1"
+      HTTP_PORT: "8000"
+      BASE_URL: "http://localhost:8000"
+      DATABASE_URL: "postgresql://postgres@127.0.0.1:5432/plausible_preview"
+      CLICKHOUSE_DATABASE_URL: "http://127.0.0.1:8123/plausible_events_preview"
+      MAILER_ADAPTER: "Bamboo.LocalAdapter"
+      DISABLE_CRON: "true"
+    health_check:
+      path: /api/system/health/ready
+      interval: 10
+      timeout: 16
+      retries: 12
